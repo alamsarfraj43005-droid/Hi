@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>मेघधार घाटी — Himalayan Valley Prototype</title>
+<!--
+  Meghdhar Valley — standalone Three.js r128 prototype (branch: feature/meghdhar-valley-prototype)
+  HOW TO RUN: download, open in Chrome (desktop/Android). Internet needed once for the r128 CDN.
+  1 unit = 1 metre. Orbit: drag / wheel / right-drag. [Auto Tour] button = moving-camera walkthrough.
+  HUD shows live FPS, triangles and draw calls. Screenshots: OS screenshot key while orbiting.
+  No vehicles, no gameplay, no UI beyond HUD/tour — review prototype only.
+-->
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#9db8cc;font-family:system-ui}
+  #hud{position:fixed;top:8px;left:8px;background:rgba(255,255,255,.9);border-radius:8px;
+    padding:8px 10px;font-size:12px;z-index:10;box-shadow:0 2px 8px rgba(0,0,0,.3)}
+  #hud b{font-size:13px}
+  button{border:none;border-radius:6px;padding:5px 10px;margin-top:6px;cursor:pointer;
+    background:#2563eb;color:#fff;font-size:12px}
+  button.on{background:#16a34a}
+</style>
+</head>
+<body>
+<div id="hud">
+  <b>मेघधार घाटी</b> · prototype review build<br/>
+  <span id="stats">loading…</span><br/>
+  <button id="tourBtn">▶ Auto Tour</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+'use strict';
+/* ============ renderer / scene ============ */
+const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.75));
+renderer.setSize(innerWidth, innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xaecbe0);
+scene.fog = new THREE.Fog(0xaecbe0, 160, 620);
+
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.5, 900);
+camera.position.set(-260, 40, 60);
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 8, 0);
+controls.maxPolarAngle = Math.PI * 0.495;
+controls.addEventListener('start', () => stopTour());
+
+scene.add(new THREE.HemisphereLight(0xe8f2ff, 0x51663f, 0.95));
+const sun = new THREE.DirectionalLight(0xfff1d0, 1.05);
+sun.position.set(180, 260, -120); scene.add(sun);
+
+/* ============ noise / terrain field ============ */
+function hash2(x, z){ const s = Math.sin(x*127.1 + z*311.7) * 43758.5453123; return s - Math.floor(s); }
+function vnoise(x, z){
+  const xi = Math.floor(x), zi = Math.floor(z), xf = x-xi, zf = z-zi;
+  const u = xf*xf*(3-2*xf), v = zf*zf*(3-2*zf);
+  const a = hash2(xi,zi), b = hash2(xi+1,zi), c = hash2(xi,zi+1), d = hash2(xi+1,zi+1);
+  return a + (b-a)*u + (c-a)*v + (a-b-c+d)*u*v;
+}
+function fbm(x, z, oct){
+  let f=0, amp=0.5, tot=0;
+  for(let i=0;i<oct;i++){ f += amp*vnoise(x,z); tot += amp; x*=2.03; z*=2.03; amp*=0.5; }
+  return f/tot;
+}
+function ridged(x, z, oct){
+  let f=0, amp=0.5, tot=0;
+  for(let i=0;i<oct;i++){ f += amp*(1-Math.abs(2*vnoise(x,z)-1)); tot += amp; x*=2.11; z*=2.11; amp*=0.5; }
+  return f/tot;
+}
+const RIVER_W = 9, WATER_Y = 4.0, LAKE_Y = 10.5;
+function terrainH(x, z){
+  const d = Math.abs(z);
+  let h = 3 + fbm(x*0.012, z*0.012, 4)*6;
+  const t = Math.max(0, d-28)/140;
+  h += Math.pow(t, 1.7) * 95 * (0.55 + 0.9*ridged(x*0.008+3.7, z*0.008, 4));
+  h += ridged(x*0.03, z*0.03, 3)*7;
+  h += Math.max(0, 60 - Math.hypot(x+150, z-170)*0.35);   // north peak cluster
+  h += Math.max(0, 78 - Math.hypot(x-190, z+190)*0.30);   // east peak cluster
+  const dl = Math.hypot(x+195, z*1.5);
+  h -= Math.max(0, 17 - dl*0.13);                          // perched lake basin (west)
+  h += Math.max(0, 12 - Math.hypot(x+142, z)*0.5);         // waterfall lip
+  if (d < RIVER_W+6){
+    const rb = 1 - Math.max(0, d-RIVER_W)/6;
+    h -= rb*rb*2.4;                                        // river bed carve
+  }
+  return h;
+}
+function slopeY(x, z){
+  const e = 1.5;
+  const dx = terrainH(x+e,z) - terrainH(x-e,z);
+  const dz = terrainH(x,z+e) - terrainH(x,z-e);
+  return 1/Math.sqrt(1 + (dx/(2*e))**2 + (dz/(2*e))**2);
+}
+
+/* ============ terrain mesh with vertex colours ============ */
+const TSIZE = 640, TSEG = 160;
+const tGeo = new THREE.PlaneGeometry(TSIZE, TSIZE, TSEG, TSEG);
+tGeo.rotateX(-Math.PI/2);
+{
+  const pos = tGeo.attributes.position;
+  const colors = new Float32Array(pos.count*3);
+  const cGrass1 = new THREE.Color(0x557a38), cGrass2 = new THREE.Color(0x77984e);
+  const cRock   = new THREE.Color(0x8b8377), cRock2 = new THREE.Color(0x6f6a60);
+  const cSnow   = new THREE.Color(0xf3f7fa), cSand = new THREE.Color(0xc8bda2);
+  const c = new THREE.Color();
+  for (let i=0; i<pos.count; i++){
+    const x = pos.getX(i), z = pos.getZ(i);
+    const h = terrainH(x, z);
+    pos.setY(i, h);
+    const s = slopeY(x, z);
+    const n = fbm(x*0.06, z*0.06, 2);
+    if (h > 62 + n*14){ c.copy(cSnow); }
+    else if (s < 0.62){ c.copy(n>0.5?cRock:cRock2); }
+    else if (h < WATER_Y+1.6){ c.copy(cSand); }
+    else { c.copy(cGrass1).lerp(cGrass2, n); if (h>40) c.lerp(cRock, (h-40)/22); }
+    colors[i*3]=c.r; colors[i*3+1]=c.g; colors[i*3+2]=c.b;
+  }
+  tGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  tGeo.computeVertexNormals();
+}
+const terrain = new THREE.Mesh(tGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
+scene.add(terrain);
+
+/* ============ water: lake + river ============ */
+const waterMat = new THREE.MeshLambertMaterial({ color: 0x2e6f8e, transparent: true, opacity: 0.86 });
+const lakeGeo = new THREE.CircleGeometry(85, 40);
+lakeGeo.rotateX(-Math.PI/2);
+const lake = new THREE.Mesh(lakeGeo, waterMat);
+lake.position.set(-195, LAKE_Y, 0); scene.add(lake);
+const lakeBase = lakeGeo.attributes.position.array.slice();
+function ribbon(points, width, y, mat){
+  const g = new THREE.BufferGeometry();
+  const verts = [], uvs = [], idx = [];
+  const up = new THREE.Vector3(0,1,0);
+  for (let i=0; i<points.length; i++){
+    const p = points[i];
+    const nxt = points[Math.min(i+1, points.length-1)];
+    const prv = points[Math.max(i-1, 0)];
+    const dir = new THREE.Vector3().subVectors(nxt, prv).normalize();
+    const side = new THREE.Vector3().crossVectors(dir, up).multiplyScalar(width/2);
+    verts.push(p.x - side.x, (p.y||0) + y, p.z - side.z, p.x + side.x, (p.y||0) + y, p.z + side.z);
+    const u = i/(points.length-1)*8;
+    uvs.push(u,0, u,1);
+    if (i < points.length-1){ const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
+  }
+  g.setAttribute('position', new THREE.Float32BufferAttribute(verts,3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs,2));
+  g.setIndex(idx); g.computeVertexNormals();
+  return new THREE.Mesh(g, mat);
+}
+const riverPts = [];
+for (let x=-132; x<=300; x+=6) riverPts.push(new THREE.Vector3(x, 0, Math.sin(x*0.015)*2));
+const river = ribbon(riverPts, RIVER_W*0.85, WATER_Y, waterMat);
+scene.add(river);
+
+/* ============ waterfall + mist ============ */
+function streakTex(){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  for (let i=0;i<38;i++){
+    const x = Math.random()*128, w = 2+Math.random()*5, l = 40+Math.random()*88, y = Math.random()*128;
+    const gr = g.createLinearGradient(0,y,0,y+l);
+    gr.addColorStop(0,'rgba(240,250,255,0.95)'); gr.addColorStop(1,'rgba(220,240,255,0.25)');
+    g.fillStyle = gr; g.fillRect(x, y, w, l);
+  }
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+const wfTex = streakTex(); wfTex.repeat.set(3, 2);
+const waterfall = new THREE.Mesh(
+  new THREE.PlaneGeometry(16, 7),
+  new THREE.MeshBasicMaterial({ map: wfTex, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
+);
+waterfall.position.set(-138, (LAKE_Y+WATER_Y)/2 + 1, 0);
+waterfall.rotation.y = Math.PI/2;
+scene.add(waterfall);
+function glowTex(){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+  const g = cv.getContext('2d');
+  const gr = g.createRadialGradient(32,32,2,32,32,30);
+  gr.addColorStop(0,'rgba(255,255,255,0.95)'); gr.addColorStop(1,'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0,0,64,64);
+  return new THREE.CanvasTexture(cv);
+}
+const mistMat = new THREE.SpriteMaterial({ map: glowTex(), transparent: true, opacity: 0.7, depthWrite: false });
+const mist = new THREE.Sprite(mistMat);
+mist.position.set(-136, WATER_Y+1.5, 0); mist.scale.set(14, 7, 1); scene.add(mist);
+
+/* ============ forests: 3 species, instanced, non-identical ============ */
+const treeMat = { trunk: new THREE.MeshLambertMaterial({ color: 0x5d4327 }),
+                  fol1: new THREE.MeshLambertMaterial({ color: 0x2f5d31 }),
+                  fol2: new THREE.MeshLambertMaterial({ color: 0x3c7038 }),
+                  fol3: new THREE.MeshLambertMaterial({ color: 0x4b7f3c }) };
+function scatterTrees(){
+  const spots = [];
+  let tries = 0;
+  while (spots.length < 720 && tries < 9000){
+    tries++;
+    const x = (hash2(tries*1.7, 3.1)-0.5)*560;
+    const z = (hash2(tries*2.3, 9.7)-0.5)*560;
+    const h = terrainH(x, z), s = slopeY(x, z);
+    if (h < WATER_Y+2.2 || h > 58 || s < 0.72) continue;
+    if (Math.abs(z-30) < 7 && x > -150 && x < 250) continue;
+    if (Math.abs(z) < RIVER_W+3) continue;
+    if (Math.hypot(x+60, z-55) < 26) continue;
+    if (Math.abs(x+195) < 88 && Math.abs(z) < 70 && h < LAKE_Y+2) continue;
+    spots.push([x, z, h, hash2(tries, 5.5)]);
+  }
+  const N = spots.length;
+  const species = [
+    { parts: [[0.16,2.4,0,1.2],[1.7,2.6,2.0,3.0],[1.25,2.2,3.6,4.4],[0.75,1.8,5.0,5.6]], trunkH: 2.6 },
+    { parts: [[0.22,2.0,0,1.0],[2.4,2.2,1.6,2.6],[1.8,1.9,3.0,3.9],[1.1,1.6,4.2,4.9]],  trunkH: 2.2 },
+    { parts: [[0.12,3.0,0,1.5],[1.1,3.2,2.6,3.8],[0.7,2.6,4.8,5.8],[0.4,1.8,6.6,7.2]],  trunkH: 3.2 }
+  ];
+  species.forEach((sp, si) => {
+    const members = [];
+    for (let j=si; j<spots.length; j+=species.length) members.push(spots[j]);
+    const n = members.length;
+    const trunkIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1.3,1,5), treeMat.trunk, n);
+    const folIMs = sp.parts.slice(1).map(p =>
+      new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,7), treeMat['fol'+((si%3)+1)], n));
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sV = new THREE.Vector3(), pV = new THREE.Vector3();
+    const col = new THREE.Color();
+    members.forEach((spot, idx) => {
+      const [x, z, h, r] = spot;
+      const sc = 0.8 + r*1.1;
+      q.setFromAxisAngle(new THREE.Vector3(0,1,0), r*6.28);
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), (r-0.5)*0.12));
+      const th = sp.parts[0][0]*sc;
+      pV.set(x, h + sp.trunkH*sc*0.5 - 0.2, z); sV.set(th, sp.trunkH*sc, th);
+      trunkIM.setMatrixAt(idx, m.compose(pV, q, sV));
+      sp.parts.slice(1).forEach((pt, pi) => {
+        pV.set(x, h + pt[2]*sc, z); sV.set(pt[0]*sc, pt[1]*sc, pt[0]*sc);
+        folIMs[pi].setMatrixAt(idx, m.compose(pV, q, sV));
+      });
+      col.setHSL(0.30 + (r-0.5)*0.04, 0.42, 0.28 + r*0.14);
+      folIMs.forEach(f => f.setColorAt(idx, col));
+    });
+    [trunkIM, ...folIMs].forEach(im => { im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true; scene.add(im); });
+  });
+  return N;
+}
+const treeCount = scatterTrees();
+
+/* ============ rocks (instanced) ============ */
+const rockIM = new THREE.InstancedMesh(
+  new THREE.DodecahedronGeometry(1, 0),
+  new THREE.MeshLambertMaterial({ color: 0x847d70 }), 90);
+{
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  for (let i=0;i<90;i++){
+    const x = (hash2(i*3.3,1.1)-0.5)*560, z = (hash2(i*4.7,7.7)-0.5)*560;
+    const h = terrainH(x,z);
+    p.set(x, h+0.2, z);
+    q.setFromEuler(new THREE.Euler(hash2(i,2)*3, hash2(i,3)*3, hash2(i,4)*3));
+    const sc = 0.4 + hash2(i,5)*2.2;
+    s.set(sc, sc*(0.6+hash2(i,8)*0.7), sc);
+    rockIM.setMatrixAt(i, m.compose(p,q,s));
+  }
+  rockIM.instanceMatrix.needsUpdate = true; scene.add(rockIM);
+}
+
+/* ============ terraced village ============ */
+function stoneTex(){
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#9a948a'; g.fillRect(0,0,128,128);
+  for (let i=0;i<200;i++){
+    g.fillStyle = 'hsl(32,10%,'+(40+Math.random()*28)+'%)';
+    g.fillRect(Math.random()*128, Math.random()*128, 5+Math.random()*14, 4+Math.random()*8);
+  }
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+const village = new THREE.Group();
+{
+  const wallMat = new THREE.MeshLambertMaterial({ color: 0xe8dcc3 });
+  const roofMat = new THREE.MeshLambertMaterial({ color: 0x7a4a30 });
+  const woodMat = new THREE.MeshLambertMaterial({ color: 0x6b5136 });
+  const terraces = [[-50,48,26,10],[-20,52,26,10],[12,50,24,9],[40,54,24,10],[66,50,20,9]];
+  terraces.forEach(t => {
+    const [tx, tz, tw, td] = t;
+    const yTop = terrainH(tx, tz) + 1.2;
+    const plat = new THREE.Mesh(new THREE.BoxGeometry(tw, 2.4, td),
+      new THREE.MeshLambertMaterial({ map: stoneTex() }));
+    plat.position.set(tx, yTop-1.2, tz);
+    village.add(plat);
+    for (let i=0;i<2;i++){
+      const hx = tx - tw/2 + (i+0.5)*(tw/2);
+      const hgt = 3 + hash2(tx+i, tz)*1.2;
+      const g = new THREE.Group();
+      const base = new THREE.Mesh(new THREE.BoxGeometry(3.4, hgt, 3), wallMat);
+      base.position.y = hgt/2; g.add(base);
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(2.7, 1.7, 4), roofMat);
+      roof.position.y = hgt + 0.85; roof.rotation.y = Math.PI/4; g.add(roof);
+      const band = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.35, 3.2), woodMat);
+      band.position.y = hgt*0.62; g.add(band);
+      g.position.set(hx, yTop, tz + (hash2(i,tx)-0.5)*2);
+      g.rotation.y = hash2(hx, tz)*0.4 - 0.2;
+      village.add(g);
+    }
+  });
+  const tpl = new THREE.Group();
+  const sanctum = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3, 2.4),
+    new THREE.MeshLambertMaterial({ color: 0xf5f2ea }));
+  sanctum.position.y = 1.5; tpl.add(sanctum);
+  for (let i=0;i<3;i++){
+    const sh = new THREE.Mesh(new THREE.ConeGeometry(1.5 - i*0.42, 1.1, 4),
+      new THREE.MeshLambertMaterial({ color: 0xd8b23a }));
+    sh.position.y = 3 + 0.55 + i*0.95; sh.rotation.y = Math.PI/4; tpl.add(sh);
+  }
+  tpl.position.set(66, terrainH(66,50)+1.2, 44);
+  village.add(tpl);
+  for (let i=0;i<6;i++){
+    const fx = -60 + i*24, fz = 46 + (i%2)*6;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04,0.04,3.2,5), woodMat);
+    pole.position.set(fx, terrainH(fx,fz)+1.6, fz); village.add(pole);
+  }
+}
+scene.add(village);
+
+/* ============ mountain road + viewpoints ============ */
+const roadMat = new THREE.MeshLambertMaterial({ map: (function(){
+  const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#4c4a47'; g.fillRect(0,0,64,64);
+  for (let i=0;i<160;i++){ g.fillStyle = 'hsl(0,0%,'+(22+Math.random()*18)+'%)';
+    g.fillRect(Math.random()*64, Math.random()*64, 2, 2); }
+  g.fillStyle = '#d8d3c2'; g.fillRect(0, 30, 64, 3);
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+})() });
+const roadPts = [];
+for (let x=-150; x<=250; x+=5){
+  const z = 30 + Math.sin(x*0.02)*4 + Math.sin(x*0.007)*6;
+  roadPts.push(new THREE.Vector3(x, terrainH(x,z)+0.35, z));
+}
+const road = ribbon(roadPts, 6.2, 0, roadMat);
+scene.add(road);
+function viewpoint(x, z, label){
+  const g = new THREE.Group();
+  const railMat = new THREE.MeshLambertMaterial({ color: 0x5b6367 });
+  for (let i=0;i<=6;i++){
+    const px = x-3+i, pz = z;
+    const ph = new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.06,1.15,6), railMat);
+    ph.position.set(px, terrainH(px,pz)+0.55, pz); g.add(ph);
+  }
+  const topRail = new THREE.Mesh(new THREE.CylinderGeometry(0.05,0.05,6.2,6), railMat);
+  topRail.rotation.z = Math.PI/2;
+  topRail.position.set(x, terrainH(x,z)+1.12, z); g.add(topRail);
+  const cv = document.createElement('canvas'); cv.width = cv.height = 128;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#f7f3e8'; ctx.fillRect(0,0,128,128);
+  ctx.fillStyle = '#274d2e'; ctx.fillRect(0,0,128,20);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center';
+  ctx.fillText('मेघधार घाटी दर्शनी स्थल', 64, 14);
+  ctx.fillStyle = '#333'; ctx.font = '8px sans-serif';
+  ctx.fillText(label, 64, 42); ctx.fillText('कृपया सुरक्षा सीमा के भीतर रहें', 64, 58);
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(1.5,1.5),
+    new THREE.MeshLambertMaterial({ map: new THREE.CanvasTexture(cv) }));
+  board.position.set(x+2.4, terrainH(x+2.4,z)+1.6, z);
+  board.rotation.y = -Math.PI/2; g.add(board);
+  const bpost1 = new THREE.Mesh(new THREE.BoxGeometry(0.1,1.6,0.1), railMat);
+  bpost1.position.set(x+2.4, terrainH(x+2.4,z)+0.8, z+0.7); g.add(bpost1);
+  const bpost2 = bpost1.clone(); bpost2.position.z = z-0.7; g.add(bpost2);
+  scene.add(g);
+  return g;
+}
+viewpoint(-30, 30, 'हिमालयी झील और जलप्रपात');
+viewpoint(180, 30, 'पुल और घाटी का महानजर');
+
+/* ============ steel railway bridge (viaduct over gorge) ============ */
+{
+  const steel = new THREE.MeshLambertMaterial({ color: 0x8f979c });
+  const steelDk = new THREE.MeshLambertMaterial({ color: 0x5f676c });
+  const wood = new THREE.MeshLambertMaterial({ color: 0x6b5136 });
+  const BZ = 62, BY = 17, BX = 140;
+  const bridge = new THREE.Group();
+  const deck = new THREE.Mesh(new THREE.BoxGeometry(5, 0.5, BZ), steelDk);
+  deck.position.set(BX, BY, 0); bridge.add(deck);
+  for (let z=-BZ/2+1; z<BZ/2; z+=1.6){
+    const sl = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.12, 0.24), wood);
+    sl.position.set(BX, BY+0.31, z); bridge.add(sl);
+  }
+  for (const s of [-1, 1]){
+    const x0 = BX + s*2.6;
+    let pz = -BZ/2;
+    while (pz < BZ/2){
+      const seg = 3.6;
+      const dz = Math.min(seg, BZ/2 - pz);
+      const d1 = new THREE.Mesh(new THREE.CylinderGeometry(0.09,0.09,Math.hypot(dz,2.6),5), steel);
+      d1.position.set(x0, BY+1.4, pz+dz/2);
+      d1.rotation.x = Math.atan2(2.6, dz);
+      bridge.add(d1);
+      const d2 = d1.clone(); d2.rotation.x = -Math.atan2(2.6, dz); bridge.add(d2);
+      const ch = new THREE.Mesh(new THREE.CylinderGeometry(0.11,0.11,dz,5), steel);
+      ch.rotation.x = Math.PI/2; ch.position.set(x0, BY, pz+dz/2); bridge.add(ch);
+      const ct = ch.clone(); ct.position.y = BY+2.7; bridge.add(ct);
+      pz += dz;
+    }
+  }
+  for (const z of [-BZ/4, 0, BZ/4]){
+    const th = BY - terrainH(BX, z) - 0.5;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, th, 2.2), steelDk);
+    pier.position.set(BX, BY - th/2, z); bridge.add(pier);
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(3, 0.5, 3), steelDk);
+    cap.position.set(BX, BY-0.25, z); bridge.add(cap);
+  }
+  scene.add(bridge);
+}
+
+/* ============ mountain tunnel at road end ============ */
+{
+  const g = new THREE.Group();
+  const x = 248, z = 30 + Math.sin(248*0.02)*4 + Math.sin(248*0.007)*6;
+  const y = terrainH(x, z);
+  const conc = new THREE.MeshLambertMaterial({ color: 0xb2ada0 });
+  const arch = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.4, 1.4, 16, 1, false, 0, Math.PI), conc);
+  arch.rotation.z = Math.PI/2; arch.position.set(x, y+2.8, z); g.add(arch);
+  g.add(Object.assign(new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.8, 7.6), conc),
+    { position: new THREE.Vector3(x, y+1.4, z-4.4) }));
+  g.add(Object.assign(new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.8, 7.6), conc),
+    { position: new THREE.Vector3(x, y+1.4, z+4.4) }));
+  g.add(Object.assign(new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.0, 8.6), conc),
+    { position: new THREE.Vector3(x, y+5.6, z) }));
+  const dark = new THREE.Mesh(new THREE.CylinderGeometry(3.1, 3.1, 14, 14, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0x0a0c0d, side: THREE.BackSide }));
+  dark.rotation.z = Math.PI/2; dark.position.set(x-7, y+2.6, z); g.add(dark);
+  scene.add(g);
+}
+
+/* ============ clouds (instanced puffs, slow drift) ============ */
+const cloudIM = new THREE.InstancedMesh(
+  new THREE.SphereGeometry(1, 8, 6),
+  new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 }), 30);
+{
+  const m = new THREE.Matrix4(), p = new THREE.Vector3(), s = new THREE.Vector3();
+  const q = new THREE.Quaternion();
+  for (let i=0;i<30;i++){
+    const cx = (hash2(i*1.3,2.2)-0.5)*700, cz = (hash2(i*2.9,4.4)-0.5)*700;
+    const cy = 130 + hash2(i,7)*60;
+    p.set(cx, cy, cz);
+    s.set(18+hash2(i,3)*26, 5+hash2(i,4)*4, 12+hash2(i,5)*18);
+    cloudIM.setMatrixAt(i, m.compose(p, q, s));
+  }
+  cloudIM.instanceMatrix.needsUpdate = true;
+  scene.add(cloudIM);
+}
+
+/* ============ auto tour ============ */
+const tourCurve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-265, 42, 70),
+  new THREE.Vector3(-215, 26, 40),
+  new THREE.Vector3(-165, 18, 14),
+  new THREE.Vector3(-100, 16, 30),
+  new THREE.Vector3(-20, 22, 55),
+  new THREE.Vector3(80, 26, 45),
+  new THREE.Vector3(140, 30, 20),
+  new THREE.Vector3(210, 34, 40),
+  new THREE.Vector3(248, 22, 42)
+]);
+let touring = false, tourT = 0;
+const tourBtn = document.getElementById('tourBtn');
+tourBtn.onclick = () => { touring ? stopTour() : startTour(); };
+function startTour(){ touring = true; tourBtn.textContent = '⏸ Stop Tour'; tourBtn.classList.add('on'); }
+function stopTour(){ touring = false; tourBtn.textContent = '▶ Auto Tour'; tourBtn.classList.remove('on'); }
+
+/* ============ HUD ============ */
+const statsEl = document.getElementById('stats');
+let frames = 0, fpsT = 0, fps = 0;
+
+/* ============ simple LOD ============ */
+let lodTimer = 0;
+function updateLOD(){
+  const p = camera.position;
+  village.visible = Math.hypot(p.x - 8, p.z - 50) < 300;
+  rockIM.visible = p.length() < 480;
+}
+
+/* ============ main loop ============ */
+const clock = new THREE.Clock();
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const t = clock.elapsedTime;
+
+  const wp = lake.geometry.attributes.position;
+  for (let i=0;i<wp.count;i++){
+    const x = lakeBase[i*3], z = lakeBase[i*3+2];
+    wp.setY(i, Math.sin(x*0.18 + t*1.4)*0.14 + Math.cos(z*0.15 + t*1.1)*0.12);
+  }
+  wp.needsUpdate = true;
+  lake.geometry.computeVertexNormals();
+
+  wfTex.offset.y -= dt*0.9;
+  mist.material.opacity = 0.55 + Math.sin(t*2.2)*0.18;
+  mist.scale.set(14 + Math.sin(t*1.7)*1.5, 7 + Math.cos(t*1.3), 1);
+
+  cloudIM.position.x = (t*0.6) % 120 - 60;
+
+  if (touring){
+    tourT = (tourT + dt/95) % 1;
+    const p = tourCurve.getPointAt(tourT);
+    const look = tourCurve.getPointAt(Math.min(tourT + 0.02, 1));
+    camera.position.lerp(p, 0.06);
+    controls.target.lerp(look.clone().add(new THREE.Vector3(0, 2, 0)), 0.08);
+  }
+  controls.update();
+
+  lodTimer += dt;
+  if (lodTimer > 0.5){ lodTimer = 0; updateLOD(); }
+
+  renderer.render(scene, camera);
+
+  frames++; fpsT += dt;
+  if (fpsT >= 1){
+    fps = frames; frames = 0; fpsT = 0;
+    statsEl.textContent = fps + ' fps · ' +
+      Math.round(renderer.info.render.triangles/1000) + 'k tris · ' +
+      renderer.info.render.calls + ' calls · ' + treeCount + ' trees';
+  }
+}
+animate();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
