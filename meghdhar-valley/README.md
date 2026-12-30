@@ -1,46 +1,49 @@
-# मेघधार घाटी — Standalone Himalayan Valley Prototype (Vibe)
+# मेघधार घाटी — Prototype v2 (Critical Fixes + Visual Upgrade)
 
-Branch: feature/meghdhar-valley-prototype (Hi repo की अलग branch; City Ride India repo और live build को नहीं छुआ गया)
+Branch: feature/meghdhar-valley-prototype · File: meghdhar-valley/index.html · Three.js r128 · 1 unit = 1 m
 
-## कैसे चलाएँ
-1. meghdhar-valley/index.html download करें
-2. Chrome (desktop या Android) में खोलें — पहली बार Three.js r128 CDN के लिए internet चाहिए
-3. Orbit controls: drag / wheel-pinch / right-drag। **Auto Tour** button = moving-camera walkthrough
-4. HUD में live FPS, triangle count, draw calls दिखते हैं — screenshots के लिए OS का screenshot tool इस्तेमाल करें
+## v2 में क्या बदला
+### Critical fix 1 — River
+- River channel अब terrainH() के अंदर ही carve होता है: bed केंद्र पर WATER_Y-1.7 (2.3 m) तक खिंचता है, दोनों ओर RIVER_W+7 तक blend।
+- Lake (y=10.5) → waterfall lip (terrain notch, 2-layer falling planes) → river (y=4.0, meander ±2 m channel के भीतर) — पूरा path terrain से ऊपर दिखाई देता है।
+- River texture अब scroll होती है (flow +X), ripple canvas texture।
+### Critical fix 2 — Railway bridge
+- Deck height = crossing के नीचे की max terrain + 5.5 m clearance (min 14 m) — terrain के अंदर जाना संभव नहीं।
+- Piers और end abutments terrain पर anchored, height clamp >= 1.5 m, हर pier के नीचे foundation block। Span 92 m (दोनों banks)।
+### Visual upgrades
+- 4 peak clusters, दो ridged octaves + fbm mask — अलग-अलग silhouettes वाली विशाल पहाड़ें।
+- 4 पेड़ species (spire pine / broad cedar / tall deodar / leaning chir), per-cone non-uniform jitter — कोई दो silhouettes एक जैसे नहीं।
+- Terraced village अब slope पर ऊँचाई क्रम में, terraces के बीच stone stairs, मंदिर।
+- Road पर instanced guardrail posts; viewpoints में हिंदी boards।
+- Waterfall 2 layers + pulsing mist; lake waves।
 
-## दुनिया में क्या है
-- Layered Himalayan peaks (ridged fbm heightfield, 160×160 grid, vertex-coloured घास/चट्टान/बर्फ़ बैंड्स — flat terrain नहीं)
-- Perched alpine lake (animated waves) + waterfall (scrolling streak texture + mist) जो meandering river में गिरता है
-- Terraced Indian village: 5 stone terraces, wooden-balcony houses, 4-शिखर मंदिर, prayer-flag poles
-- 3 पेड़ species (pine / broad cedar / tall deodar), per-instance scale/tilt/colour jitter — ~720 instanced trees, कोई दो एक जैसे नहीं
-- Scenic mountain road (terrain-conforming ribbon, dashed centre line) + 2 viewpoints (railing + हिंदी info board)
-- Steel railway viaduct (lattice truss + piers) और mountain tunnel (portal + dark bore)
-- Instanced rocks, drifting clouds, distance fog (पैमाने का एहसास)
+## Asset source / license
+- 100% procedural (canvas textures, parametric geometry) — original, CC0, कोई third-party asset नहीं, कोई paid service/credit नहीं।
 
-## Budget
-| Item | Target | Actual (design-time) |
-|---|---|---|
-| File size | < 60 KB | ~26 KB single HTML |
-| Textures | procedural, ≤ 128 px | सभी canvas-generated, 64–128 px |
-| Triangles | < 150k | terrain ~51k + trees ~35k + rest; HUD में live सत्यापन |
-| Draw calls | < 80 | ~60–70 (instancing: trees = 12 calls) |
-| LOD/optimisation | required | instancing, distance cull, fog, pixelRatio cap 1.75 |
-| Units | 1 unit = 1 m | yes |
+## Budget (design-time)
+| Item | Value |
+|---|---|
+| File size | ~28 KB single HTML |
+| Textures | procedural canvas, 32–128 px |
+| Triangles | terrain ~51k + trees (5 cone layers) ~45k + rest; HUD live सत्यापन |
+| Draw calls | ~70 (instancing: trees 16 calls, rails/rocks/clouds 1 each) |
+| Optimisations | instancing, distance cull, fog, pixelRatio cap 1.75, no shadows |
 
 ## Status report
 | Item | Status |
 |---|---|
-| Runnable source/prototype | PASS (code-complete; desktop verify बाकी) |
-| 5 camera screenshots | NOT TESTED — reviewer screenshots लेकर जोड़े |
-| Moving-camera walkthrough | PASS (code) — Auto Tour; recording NOT TESTED |
-| Asset list | PASS — 100% procedural/original, कोई third-party asset नहीं |
-| License | CC0 / original, कोई paid credit/service नहीं |
-| Geometry/texture/size budget | PASS (design-time) — HUD live numbers verify करेगा |
-| Desktop browser test | NOT TESTED |
-| Android FPS + device details | NOT TESTED — Android device इस environment में उपलब्ध नहीं |
-| Integration in live game | BLOCKED — approval-पूर्व scope से बाहर |
+| Fix 1: river channel (code) | PASS — bed terrain function में forced below water; runtime नज़र से verify बाकी |
+| Fix 1: lake→waterfall→river दिखना | NOT TESTED (browser) |
+| Fix 2: bridge clearance + positive pier heights (code) | PASS — deck terrain-derived, height clamped; runtime NOT TESTED |
+| Visual upgrades (code) | PASS (committed); quality verdict reviewer की |
+| 5 camera screenshots | NOT TESTED — reviewer लेगा |
+| River/waterfall/bridge साफ़ views | NOT TESTED |
+| Browser test (desktop Chrome) | NOT TESTED — इस environment से browser नहीं चल सकता |
+| Android test (device + FPS) | NOT TESTED — Android device उपलब्ध नहीं |
+| Asset/license list | PASS — procedural/CC0 |
+| File-size/geometry जानकारी | PASS (design-time, ऊपर table) |
+| Commit SHA | push के बाद नीचे/commit history में |
 
 ## Scope guards
-- कोई player/vehicles/train gameplay/UI/phone codes/missions/police/traffic migrate नहीं किया
-- कोई deploy नहीं; सिर्फ इस branch पर source push
-- Review + approval के बाद ही integration पर जाएँ
+- सिर्फ इस feature branch पर changes; main + City Ride India repo/live build अछूते।
+- कोई gameplay/UI/vehicles/train missions integrate नहीं; कोई deployment नहीं।

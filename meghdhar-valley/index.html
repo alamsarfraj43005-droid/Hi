@@ -3,13 +3,17 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>मेघधार घाटी — Himalayan Valley Prototype</title>
+<title>मेघधार घाटी — Himalayan Valley Prototype v2</title>
 <!--
-  Meghdhar Valley — standalone Three.js r128 prototype (branch: feature/meghdhar-valley-prototype)
+  Meghdhar Valley — standalone Three.js r128 prototype v2 (branch: feature/meghdhar-valley-prototype)
+  v2 critical fixes:
+  - River: channel carved inside terrainH() itself; riverbed forced to WATER_Y-1.3 (water floats in a real channel).
+  - Bridge: deck height computed from max terrain across the crossing + clearance; piers ground-anchored, height always positive.
+  v2 visual: extra peak clusters + ridged variance, 4 tree species with non-uniform jitter, flowing river texture,
+  wider waterfall (2 layers), road guardrails, village stair-steps.
   HOW TO RUN: download, open in Chrome (desktop/Android). Internet needed once for the r128 CDN.
-  1 unit = 1 metre. Orbit: drag / wheel / right-drag. [Auto Tour] button = moving-camera walkthrough.
-  HUD shows live FPS, triangles and draw calls. Screenshots: OS screenshot key while orbiting.
-  No vehicles, no gameplay, no UI beyond HUD/tour — review prototype only.
+  1 unit = 1 metre. Orbit: drag / wheel / right-drag. [Auto Tour] = moving-camera walkthrough.
+  HUD shows live FPS, triangles, draw calls. No gameplay/UI beyond HUD — review prototype only.
 -->
 <style>
   html,body{margin:0;height:100%;overflow:hidden;background:#9db8cc;font-family:system-ui}
@@ -23,7 +27,7 @@
 </head>
 <body>
 <div id="hud">
-  <b>मेघधार घाटी</b> · prototype review build<br/>
+  <b>मेघधार घाटी</b> · prototype v2 review build<br/>
   <span id="stats">loading…</span><br/>
   <button id="tourBtn">▶ Auto Tour</button>
 </div>
@@ -40,7 +44,7 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xaecbe0);
-scene.fog = new THREE.Fog(0xaecbe0, 160, 620);
+scene.fog = new THREE.Fog(0xaecbe0, 160, 640);
 
 const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, 0.5, 900);
 camera.position.set(-260, 40, 60);
@@ -76,16 +80,26 @@ function terrainH(x, z){
   const d = Math.abs(z);
   let h = 3 + fbm(x*0.012, z*0.012, 4)*6;
   const t = Math.max(0, d-28)/140;
+  // large varied mountain walls: two ridged octaves + fbm mask so silhouettes differ along the valley
   h += Math.pow(t, 1.7) * 95 * (0.55 + 0.9*ridged(x*0.008+3.7, z*0.008, 4));
+  h += ridged(x*0.016+11.3, z*0.016, 4) * 12 * Math.min(1, t*2.2);
   h += ridged(x*0.03, z*0.03, 3)*7;
-  h += Math.max(0, 60 - Math.hypot(x+150, z-170)*0.35);   // north peak cluster
-  h += Math.max(0, 78 - Math.hypot(x-190, z+190)*0.30);   // east peak cluster
+  // distinct peak clusters (different heights/radii -> varied skyline)
+  h += Math.max(0, 60 - Math.hypot(x+150, z-170)*0.35);
+  h += Math.max(0, 78 - Math.hypot(x-190, z+190)*0.30);
+  h += Math.max(0, 70 - Math.hypot(x+40, z+230)*0.28);
+  h += Math.max(0, 52 - Math.hypot(x-60, z-250)*0.30);
+  // perched lake basin (west)
   const dl = Math.hypot(x+195, z*1.5);
-  h -= Math.max(0, 17 - dl*0.13);                          // perched lake basin (west)
-  h += Math.max(0, 12 - Math.hypot(x+142, z)*0.5);         // waterfall lip
-  if (d < RIVER_W+6){
-    const rb = 1 - Math.max(0, d-RIVER_W)/6;
-    h -= rb*rb*2.4;                                        // river bed carve
+  h -= Math.max(0, 17 - dl*0.13);
+  // waterfall lip between lake and river
+  h += Math.max(0, 12 - Math.hypot(x+142, z)*0.5);
+  // FIX 1: river channel carved in the heightfield itself.
+  // Bed is pulled to WATER_Y-1.3 (below water) at the centre, blending out by d = RIVER_W+7.
+  if (d < RIVER_W+7){
+    const rb = Math.max(0, 1 - Math.max(0, d-RIVER_W)/7);
+    const bed = WATER_Y - 1.3 - rb*0.4;
+    h = h - rb*rb*(h - bed);
   }
   return h;
 }
@@ -115,7 +129,7 @@ tGeo.rotateX(-Math.PI/2);
     const n = fbm(x*0.06, z*0.06, 2);
     if (h > 62 + n*14){ c.copy(cSnow); }
     else if (s < 0.62){ c.copy(n>0.5?cRock:cRock2); }
-    else if (h < WATER_Y+1.6){ c.copy(cSand); }
+    else if (h < WATER_Y+1.8){ c.copy(cSand); }
     else { c.copy(cGrass1).lerp(cGrass2, n); if (h>40) c.lerp(cRock, (h-40)/22); }
     colors[i*3]=c.r; colors[i*3+1]=c.g; colors[i*3+2]=c.b;
   }
@@ -125,7 +139,7 @@ tGeo.rotateX(-Math.PI/2);
 const terrain = new THREE.Mesh(tGeo, new THREE.MeshLambertMaterial({ vertexColors: true }));
 scene.add(terrain);
 
-/* ============ water: lake + river ============ */
+/* ============ water: lake + flowing river ============ */
 const waterMat = new THREE.MeshLambertMaterial({ color: 0x2e6f8e, transparent: true, opacity: 0.86 });
 const lakeGeo = new THREE.CircleGeometry(85, 40);
 lakeGeo.rotateX(-Math.PI/2);
@@ -143,7 +157,7 @@ function ribbon(points, width, y, mat){
     const dir = new THREE.Vector3().subVectors(nxt, prv).normalize();
     const side = new THREE.Vector3().crossVectors(dir, up).multiplyScalar(width/2);
     verts.push(p.x - side.x, (p.y||0) + y, p.z - side.z, p.x + side.x, (p.y||0) + y, p.z + side.z);
-    const u = i/(points.length-1)*8;
+    const u = i/(points.length-1)*10;
     uvs.push(u,0, u,1);
     if (i < points.length-1){ const a=i*2; idx.push(a,a+1,a+2, a+1,a+3,a+2); }
   }
@@ -152,12 +166,26 @@ function ribbon(points, width, y, mat){
   g.setIndex(idx); g.computeVertexNormals();
   return new THREE.Mesh(g, mat);
 }
+// river y follows the carved bed: constant WATER_Y stays inside the channel everywhere
 const riverPts = [];
-for (let x=-132; x<=300; x+=6) riverPts.push(new THREE.Vector3(x, 0, Math.sin(x*0.015)*2));
-const river = ribbon(riverPts, RIVER_W*0.85, WATER_Y, waterMat);
+for (let x=-132; x<=300; x+=5) riverPts.push(new THREE.Vector3(x, 0, Math.sin(x*0.015)*2));
+function rippleTex(){
+  const cv = document.createElement('canvas'); cv.width = 128; cv.height = 32;
+  const g = cv.getContext('2d');
+  g.fillStyle = '#3a7fa0'; g.fillRect(0,0,128,32);
+  for (let i=0;i<50;i++){
+    g.strokeStyle = 'rgba(220,240,255,'+(0.15+Math.random()*0.3)+')';
+    g.lineWidth = 1+Math.random()*1.5;
+    const y = Math.random()*32, x = Math.random()*128, l = 8+Math.random()*20;
+    g.beginPath(); g.moveTo(x,y); g.quadraticCurveTo(x+l/2, y+(Math.random()-0.5)*4, x+l, y); g.stroke();
+  }
+  const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(14,1); return t;
+}
+const riverMat = new THREE.MeshLambertMaterial({ map: rippleTex(), transparent: true, opacity: 0.92 });
+const river = ribbon(riverPts, RIVER_W*0.85, WATER_Y, riverMat);
 scene.add(river);
 
-/* ============ waterfall + mist ============ */
+/* ============ waterfall (2 layers) + mist ============ */
 function streakTex(){
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const g = cv.getContext('2d');
@@ -170,13 +198,17 @@ function streakTex(){
   const t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
 }
 const wfTex = streakTex(); wfTex.repeat.set(3, 2);
-const waterfall = new THREE.Mesh(
-  new THREE.PlaneGeometry(16, 7),
-  new THREE.MeshBasicMaterial({ map: wfTex, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
-);
-waterfall.position.set(-138, (LAKE_Y+WATER_Y)/2 + 1, 0);
+const wfTex2 = streakTex(); wfTex2.repeat.set(2, 2);
+const wfMat1 = new THREE.MeshBasicMaterial({ map: wfTex, transparent: true, opacity: 0.92, side: THREE.DoubleSide, depthWrite: false });
+const wfMat2 = new THREE.MeshBasicMaterial({ map: wfTex2, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+const waterfall = new THREE.Mesh(new THREE.PlaneGeometry(16, 8), wfMat1);
+waterfall.position.set(-138, (LAKE_Y+WATER_Y)/2 + 1.2, 0);
 waterfall.rotation.y = Math.PI/2;
 scene.add(waterfall);
+const waterfall2 = new THREE.Mesh(new THREE.PlaneGeometry(10, 8), wfMat2);
+waterfall2.position.set(-139, (LAKE_Y+WATER_Y)/2 + 1.2, 4);
+waterfall2.rotation.y = Math.PI/2 + 0.15;
+scene.add(waterfall2);
 function glowTex(){
   const cv = document.createElement('canvas'); cv.width = cv.height = 64;
   const g = cv.getContext('2d');
@@ -189,11 +221,12 @@ const mistMat = new THREE.SpriteMaterial({ map: glowTex(), transparent: true, op
 const mist = new THREE.Sprite(mistMat);
 mist.position.set(-136, WATER_Y+1.5, 0); mist.scale.set(14, 7, 1); scene.add(mist);
 
-/* ============ forests: 3 species, instanced, non-identical ============ */
+/* ============ forests: 4 species, instanced, varied silhouettes ============ */
 const treeMat = { trunk: new THREE.MeshLambertMaterial({ color: 0x5d4327 }),
                   fol1: new THREE.MeshLambertMaterial({ color: 0x2f5d31 }),
                   fol2: new THREE.MeshLambertMaterial({ color: 0x3c7038 }),
-                  fol3: new THREE.MeshLambertMaterial({ color: 0x4b7f3c }) };
+                  fol3: new THREE.MeshLambertMaterial({ color: 0x4b7f3c }),
+                  fol4: new THREE.MeshLambertMaterial({ color: 0x557a3a }) };
 function scatterTrees(){
   const spots = [];
   let tries = 0;
@@ -209,40 +242,45 @@ function scatterTrees(){
     if (Math.abs(x+195) < 88 && Math.abs(z) < 70 && h < LAKE_Y+2) continue;
     spots.push([x, z, h, hash2(tries, 5.5)]);
   }
-  const N = spots.length;
+  const NSPEC = 4;
+  // parts: [radius, height, yBase] cones stacked over a real trunk; heights differ per species
   const species = [
-    { parts: [[0.16,2.4,0,1.2],[1.7,2.6,2.0,3.0],[1.25,2.2,3.6,4.4],[0.75,1.8,5.0,5.6]], trunkH: 2.6 },
-    { parts: [[0.22,2.0,0,1.0],[2.4,2.2,1.6,2.6],[1.8,1.9,3.0,3.9],[1.1,1.6,4.2,4.9]],  trunkH: 2.2 },
-    { parts: [[0.12,3.0,0,1.5],[1.1,3.2,2.6,3.8],[0.7,2.6,4.8,5.8],[0.4,1.8,6.6,7.2]],  trunkH: 3.2 }
+    { parts: [[0.16,2.6,0],[1.6,2.8,2.2],[1.15,2.4,4.0],[0.7,2.0,5.6],[0.35,1.5,6.9]], trunkH: 2.8, tilt: 0.10 },  // pine, spire-like
+    { parts: [[0.22,2.0,0],[2.5,2.0,1.6],[1.9,1.8,3.0],[1.15,1.5,4.2]],               trunkH: 2.2, tilt: 0.08 },  // cedar, broad
+    { parts: [[0.12,3.0,0],[1.05,3.4,2.8],[0.65,2.6,5.2],[0.35,1.8,7.0]],             trunkH: 3.2, tilt: 0.06 },  // deodar, tall
+    { parts: [[0.18,2.2,0],[1.5,2.2,2.0],[0.95,1.9,3.6],[0.5,1.5,5.0]],               trunkH: 2.4, tilt: 0.35 }   // chir, leaning
   ];
   species.forEach((sp, si) => {
     const members = [];
-    for (let j=si; j<spots.length; j+=species.length) members.push(spots[j]);
+    for (let j=si; j<spots.length; j+=NSPEC) members.push(spots[j]);
     const n = members.length;
     const trunkIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(1,1.3,1,5), treeMat.trunk, n);
     const folIMs = sp.parts.slice(1).map(p =>
-      new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,7), treeMat['fol'+((si%3)+1)], n));
+      new THREE.InstancedMesh(new THREE.ConeGeometry(1,1,7), treeMat['fol'+((si%4)+1)], n));
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sV = new THREE.Vector3(), pV = new THREE.Vector3();
     const col = new THREE.Color();
     members.forEach((spot, idx) => {
       const [x, z, h, r] = spot;
       const sc = 0.8 + r*1.1;
       q.setFromAxisAngle(new THREE.Vector3(0,1,0), r*6.28);
-      q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), (r-0.5)*0.12));
+      q.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1,0,0), (r-0.5)*sp.tilt));
       const th = sp.parts[0][0]*sc;
       pV.set(x, h + sp.trunkH*sc*0.5 - 0.2, z); sV.set(th, sp.trunkH*sc, th);
       trunkIM.setMatrixAt(idx, m.compose(pV, q, sV));
       sp.parts.slice(1).forEach((pt, pi) => {
-        pV.set(x, h + pt[2]*sc, z); sV.set(pt[0]*sc, pt[1]*sc, pt[0]*sc);
+        // non-uniform per-cone jitter -> no two silhouettes match
+        const jx = 0.8 + hash2(idx*7+pi, si)*0.5, jy = 0.85 + hash2(idx*11+pi, si+3)*0.4;
+        pV.set(x, h + pt[2]*sc, z);
+        sV.set(pt[0]*sc*jx, pt[1]*sc*jy, pt[0]*sc*(2-jx));
         folIMs[pi].setMatrixAt(idx, m.compose(pV, q, sV));
       });
-      col.setHSL(0.30 + (r-0.5)*0.04, 0.42, 0.28 + r*0.14);
+      col.setHSL(0.29 + (r-0.5)*0.05, 0.42, 0.26 + r*0.16);
       folIMs.forEach(f => f.setColorAt(idx, col));
     });
     [trunkIM, ...folIMs].forEach(im => { im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true; scene.add(im); });
   });
-  return N;
+  return spots.length;
 }
 const treeCount = scatterTrees();
 
@@ -264,7 +302,7 @@ const rockIM = new THREE.InstancedMesh(
   rockIM.instanceMatrix.needsUpdate = true; scene.add(rockIM);
 }
 
-/* ============ terraced village ============ */
+/* ============ terraced village on the slope ============ */
 function stoneTex(){
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const g = cv.getContext('2d');
@@ -280,14 +318,26 @@ const village = new THREE.Group();
   const wallMat = new THREE.MeshLambertMaterial({ color: 0xe8dcc3 });
   const roofMat = new THREE.MeshLambertMaterial({ color: 0x7a4a30 });
   const woodMat = new THREE.MeshLambertMaterial({ color: 0x6b5136 });
-  const terraces = [[-50,48,26,10],[-20,52,26,10],[12,50,24,9],[40,54,24,10],[66,50,20,9]];
+  const stoneMatV = new THREE.MeshLambertMaterial({ map: stoneTex() });
+  // terraces climb the slope at different heights
+  const terraces = [[-50,48,26],[-20,54,26],[12,60,24],[40,66,24],[66,72,20]];
+  let prevTop = null;
   terraces.forEach(t => {
-    const [tx, tz, tw, td] = t;
+    const [tx, tz, tw] = t;
     const yTop = terrainH(tx, tz) + 1.2;
-    const plat = new THREE.Mesh(new THREE.BoxGeometry(tw, 2.4, td),
-      new THREE.MeshLambertMaterial({ map: stoneTex() }));
+    const plat = new THREE.Mesh(new THREE.BoxGeometry(tw, 2.4, 10), stoneMatV);
     plat.position.set(tx, yTop-1.2, tz);
     village.add(plat);
+    // stair-step connecting terraces
+    if (prevTop !== null){
+      const steps = 3, dy = (yTop - prevTop)/steps;
+      for (let s2=0; s2<steps; s2++){
+        const st = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.5, 1.4), stoneMatV);
+        st.position.set(tx-3, prevTop + dy*(s2+0.5) + 0.25, tz - 6 + s2*0.9);
+        village.add(st);
+      }
+    }
+    prevTop = yTop;
     for (let i=0;i<2;i++){
       const hx = tx - tw/2 + (i+0.5)*(tw/2);
       const hgt = 3 + hash2(tx+i, tz)*1.2;
@@ -312,7 +362,7 @@ const village = new THREE.Group();
       new THREE.MeshLambertMaterial({ color: 0xd8b23a }));
     sh.position.y = 3 + 0.55 + i*0.95; sh.rotation.y = Math.PI/4; tpl.add(sh);
   }
-  tpl.position.set(66, terrainH(66,50)+1.2, 44);
+  tpl.position.set(66, terrainH(66,72)+1.2, 66);
   village.add(tpl);
   for (let i=0;i<6;i++){
     const fx = -60 + i*24, fz = 46 + (i%2)*6;
@@ -322,7 +372,7 @@ const village = new THREE.Group();
 }
 scene.add(village);
 
-/* ============ mountain road + viewpoints ============ */
+/* ============ mountain road + guardrails + viewpoints ============ */
 const roadMat = new THREE.MeshLambertMaterial({ map: (function(){
   const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
   const g = cv.getContext('2d');
@@ -339,6 +389,27 @@ for (let x=-150; x<=250; x+=5){
 }
 const road = ribbon(roadPts, 6.2, 0, roadMat);
 scene.add(road);
+// guardrail posts along both edges (instanced, cheap)
+{
+  const n = Math.floor(roadPts.length*2);
+  const railIM = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.05,0.06,0.8,5),
+    new THREE.MeshLambertMaterial({ color: 0xb9c2c9 }), n);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sV = new THREE.Vector3(1,1,1), p = new THREE.Vector3();
+  const up = new THREE.Vector3(0,1,0);
+  let k = 0;
+  for (let i=0;i<roadPts.length && k<n-1;i++){
+    const pA = roadPts[i];
+    const pB = roadPts[Math.min(i+1, roadPts.length-1)];
+    const dir = new THREE.Vector3().subVectors(pB, pA).normalize();
+    const side = new THREE.Vector3().crossVectors(dir, up).multiplyScalar(3.1);
+    for (const sgn of [-1,1]){
+      p.set(pA.x + side.x*sgn, pA.y + 0.4, pA.z + side.z*sgn);
+      railIM.setMatrixAt(k++, m.compose(p, q, sV));
+    }
+  }
+  railIM.count = k;
+  railIM.instanceMatrix.needsUpdate = true; scene.add(railIM);
+}
 function viewpoint(x, z, label){
   const g = new THREE.Group();
   const railMat = new THREE.MeshLambertMaterial({ color: 0x5b6367 });
@@ -371,12 +442,16 @@ function viewpoint(x, z, label){
 viewpoint(-30, 30, 'हिमालयी झील और जलप्रपात');
 viewpoint(180, 30, 'पुल और घाटी का महानजर');
 
-/* ============ steel railway bridge (viaduct over gorge) ============ */
+/* ============ steel railway bridge — FIX 2 ============ */
 {
   const steel = new THREE.MeshLambertMaterial({ color: 0x8f979c });
   const steelDk = new THREE.MeshLambertMaterial({ color: 0x5f676c });
   const wood = new THREE.MeshLambertMaterial({ color: 0x6b5136 });
-  const BZ = 62, BY = 17, BX = 140;
+  const BX = 140, BZ = 92;
+  // deck height from the highest terrain anywhere under the crossing + clearance
+  let maxY = 0;
+  for (let z=-BZ/2; z<=BZ/2; z+=4) maxY = Math.max(maxY, terrainH(BX, z));
+  const BY = Math.max(maxY + 5.5, 14);
   const bridge = new THREE.Group();
   const deck = new THREE.Mesh(new THREE.BoxGeometry(5, 0.5, BZ), steelDk);
   deck.position.set(BX, BY, 0); bridge.add(deck);
@@ -401,12 +476,18 @@ viewpoint(180, 30, 'पुल और घाटी का महानजर');
       pz += dz;
     }
   }
-  for (const z of [-BZ/4, 0, BZ/4]){
-    const th = BY - terrainH(BX, z) - 0.5;
-    const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, th, 2.2), steelDk);
-    pier.position.set(BX, BY - th/2, z); bridge.add(pier);
+  // piers + end abutments: always anchored at terrain, height always >= 1.5
+  const anchorZs = [-BZ/2, -BZ/4, 0, BZ/4, BZ/2];
+  for (const z of anchorZs){
+    const gY = terrainH(BX, z);
+    let th = BY - 0.25 - gY;
+    if (th < 1.5) th = 1.5;
+    const pier = new THREE.Mesh(new THREE.BoxGeometry(2.2, th, 2.4), steelDk);
+    pier.position.set(BX, gY + th/2, z); bridge.add(pier);
     const cap = new THREE.Mesh(new THREE.BoxGeometry(3, 0.5, 3), steelDk);
     cap.position.set(BX, BY-0.25, z); bridge.add(cap);
+    const foot = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.8, 3), steelDk);
+    foot.position.set(BX, gY + 0.4, z); bridge.add(foot);
   }
   scene.add(bridge);
 }
@@ -431,7 +512,7 @@ viewpoint(180, 30, 'पुल और घाटी का महानजर');
   scene.add(g);
 }
 
-/* ============ clouds (instanced puffs, slow drift) ============ */
+/* ============ clouds (instanced, slow drift) ============ */
 const cloudIM = new THREE.InstancedMesh(
   new THREE.SphereGeometry(1, 8, 6),
   new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.85 }), 30);
@@ -453,11 +534,11 @@ const cloudIM = new THREE.InstancedMesh(
 const tourCurve = new THREE.CatmullRomCurve3([
   new THREE.Vector3(-265, 42, 70),
   new THREE.Vector3(-215, 26, 40),
-  new THREE.Vector3(-165, 18, 14),
-  new THREE.Vector3(-100, 16, 30),
+  new THREE.Vector3(-165, 16, 12),
+  new THREE.Vector3(-100, 14, 22),
   new THREE.Vector3(-20, 22, 55),
-  new THREE.Vector3(80, 26, 45),
-  new THREE.Vector3(140, 30, 20),
+  new THREE.Vector3(80, 24, 45),
+  new THREE.Vector3(140, 30, 30),
   new THREE.Vector3(210, 34, 40),
   new THREE.Vector3(248, 22, 42)
 ]);
@@ -475,7 +556,7 @@ let frames = 0, fpsT = 0, fps = 0;
 let lodTimer = 0;
 function updateLOD(){
   const p = camera.position;
-  village.visible = Math.hypot(p.x - 8, p.z - 50) < 300;
+  village.visible = Math.hypot(p.x - 8, p.z - 55) < 300;
   rockIM.visible = p.length() < 480;
 }
 
@@ -494,7 +575,9 @@ function animate(){
   wp.needsUpdate = true;
   lake.geometry.computeVertexNormals();
 
+  riverMat.map.offset.x -= dt*0.3;   // flow direction +X
   wfTex.offset.y -= dt*0.9;
+  wfTex2.offset.y -= dt*0.7;
   mist.material.opacity = 0.55 + Math.sin(t*2.2)*0.18;
   mist.scale.set(14 + Math.sin(t*1.7)*1.5, 7 + Math.cos(t*1.3), 1);
 
